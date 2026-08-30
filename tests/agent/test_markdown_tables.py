@@ -43,6 +43,21 @@ def test_split_strips_outer_pipes_and_trims():
     assert split_table_row("a | b | c") == ["a", "b", "c"]
 
 
+def test_split_keeps_escaped_pipes_inside_the_cell():
+    r"""``\|`` is a literal pipe per GFM, not a column break."""
+
+    assert split_table_row(r"| a \| b | alternation |") == [r"a \| b", "alternation"]
+    assert split_table_row(r"| name | str \| None |") == ["name", r"str \| None"]
+    # Trailing escaped pipe is part of the last cell, not a closing border.
+    assert split_table_row(r"| a | b \|") == ["a", r"b \|"]
+
+
+def test_split_treats_escaped_backslash_before_pipe_as_a_separator():
+    r"""``\\|`` is an escaped *backslash* followed by a real delimiter."""
+
+    assert split_table_row(r"| a \\| b |") == ["a \\\\", "b"]
+
+
 def test_is_table_divider_handles_alignment_colons():
     assert is_table_divider("|---|---|")
     assert is_table_divider("| :--- | ---: | :---: |")
@@ -273,6 +288,84 @@ def test_handles_ragged_rows_by_padding_short_rows():
     # and column positions as the header.
     assert all(len(o) == len(offsets[0]) for o in offsets)
     assert all(o == offsets[0] for o in offsets)
+
+
+def test_escaped_pipe_does_not_invent_a_phantom_column():
+    r"""A cell containing ``\|`` must stay one cell.
+
+    Splitting on it both tears the cell's text in half and widens every
+    row by a phantom column — the exact shape a model emits for Python
+    union types, regex alternation and shell pipelines.
+    """
+
+    src = dedent(
+        r"""
+        | Param | Type |
+        |-------|------|
+        | name | str \| None |
+        | count | int |
+        """
+    ).strip("\n")
+
+    out = realign_markdown_tables(src).rstrip("\n").split("\n")
+    rendered = "\n".join(out)
+
+    # The divider is generated straight from the resolved column widths, so
+    # its pipe count *is* the column count — and unlike the body it can never
+    # hold an escaped pipe of its own.  Two columns means three pipes.
+    header, divider = out[0], out[1]
+    assert len(_column_offsets(divider)) == 3, (
+        "escaped pipe created a phantom column:\n" + rendered
+    )
+    assert _column_offsets(header) == _column_offsets(divider)
+    assert all(len(split_table_row(row)) == 2 for row in out), (
+        "a row did not resolve to two cells:\n" + rendered
+    )
+    # The cell text survives intact rather than being torn at the escape.
+    assert r"str \| None" in out[2]
+    assert r"str \ " not in rendered
+
+
+def test_escaped_pipe_survives_the_vertical_fallback():
+    src = dedent(
+        r"""
+        | Param | Type |
+        |-------|------|
+        | name | str \| None, and a description long enough to overflow the terminal budget |
+        """
+    ).strip("\n")
+
+    out = realign_markdown_tables(src, available_width=40)
+
+    assert "Param: name" in out
+    # The escape stays attached to its own cell instead of leaking into a
+    # third "Column 3" key.
+    assert "Column 3" not in out
+    assert r"\|" in out
+
+
+def test_header_only_table_is_not_dropped_on_a_narrow_terminal():
+    """A table with no body rows has nothing to render vertically.
+
+    The vertical form is built from body rows, so routing a header-only
+    block through it emitted an empty list and deleted the table from
+    the output entirely.
+    """
+
+    src = dedent(
+        """\
+        | Column A | Column B | Column C |
+        |---|---|---|
+        after text
+        """
+    )
+
+    out = realign_markdown_tables(src, available_width=20)
+
+    assert "Column A" in out, f"header-only table was dropped: {out!r}"
+    assert "Column B" in out
+    assert "Column C" in out
+    assert "after text" in out
 
 
 def test_multiple_tables_in_one_text():
