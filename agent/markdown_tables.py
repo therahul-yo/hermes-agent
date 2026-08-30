@@ -1,4 +1,4 @@
-"""CJK/wide-character-aware re-alignment of model-emitted markdown tables.
+r"""CJK/wide-character-aware re-alignment of model-emitted markdown tables.
 
 Models pad markdown tables assuming each character occupies one terminal
 cell. CJK glyphs and most emoji render as two cells, so the model's
@@ -19,6 +19,12 @@ The helper is deliberately conservative:
 * Anything that does not look like a table is passed through unchanged.
 * Single-line / mid-stream fragments are left alone — callers buffer
   table rows and flush them once the block is complete.
+
+Cell splitting follows the GFM rule that a backslash-escaped ``\|`` is
+a *literal* pipe inside a cell, not a column break. Models emit those
+constantly — ``str \| None`` type unions, regex alternation, shell
+pipelines — and treating them as delimiters both tears the cell's text
+in half and invents a phantom column for every row.
 
 There is a small, intentional caveat: ``wcwidth`` returns ``-1`` for some
 emoji-with-variation-selector sequences (e.g. ``⚠️``); we clamp those to
@@ -62,15 +68,58 @@ def _pad_to_width(s: str, target: int) -> str:
     return s + " " * max(0, target - _disp_width(s))
 
 
+def _is_escaped(s: str, idx: int) -> bool:
+    r"""True when ``s[idx]`` is preceded by an odd number of backslashes.
+
+    An even run means the backslashes escape each other and the
+    character itself is unescaped — ``a\\|b`` really is two cells.
+    """
+
+    backslashes = 0
+    k = idx - 1
+    while k >= 0 and s[k] == "\\":
+        backslashes += 1
+        k -= 1
+    return backslashes % 2 == 1
+
+
+def _split_unescaped_pipes(s: str) -> List[str]:
+    """Split ``s`` on every ``|`` that is not backslash-escaped.
+
+    Single pass with a carried escape flag, so a row made of backslashes
+    costs O(n) rather than rescanning the run at every pipe — this runs
+    on every streamed chunk in the CLI.
+    """
+
+    cells: List[str] = []
+    start = 0
+    escaped = False
+    for i, ch in enumerate(s):
+        if escaped:
+            escaped = False
+        elif ch == "\\":
+            escaped = True
+        elif ch == "|":
+            cells.append(s[start:i])
+            start = i + 1
+    cells.append(s[start:])
+    return cells
+
+
 def split_table_row(row: str) -> List[str]:
-    """Split ``| a | b | c |`` into ``["a", "b", "c"]`` with trims."""
+    r"""Split ``| a | b | c |`` into ``["a", "b", "c"]`` with trims.
+
+    Only *unescaped* pipes delimit cells: ``\|`` is a literal pipe
+    belonging to the cell, so ``| name | str \| None |`` is two cells,
+    not three.
+    """
 
     s = row.strip()
     if s.startswith("|"):
         s = s[1:]
-    if s.endswith("|"):
+    if s.endswith("|") and not _is_escaped(s, len(s) - 1):
         s = s[:-1]
-    return [c.strip() for c in s.split("|")]
+    return [c.strip() for c in _split_unescaped_pipes(s)]
 
 
 def is_table_divider(row: str) -> bool:
@@ -125,7 +174,15 @@ def _render_block(rows: List[List[str]], available_width: int | None = None) -> 
     #   `| ` + cell + ` ` for each column, plus the final closing `|`.
     horizontal_width = sum(widths) + 3 * ncols + 1
 
-    if available_width is not None and horizontal_width > max(available_width, 20):
+    # ``len(rows) > 1`` guard: the vertical form is built out of body rows
+    # ("Header: value" per cell), so a header-only table has nothing to
+    # emit and would vanish from the output entirely.  Keep it horizontal
+    # — a soft-wrapped header still beats silently dropping the block.
+    if (
+        available_width is not None
+        and horizontal_width > max(available_width, 20)
+        and len(rows) > 1
+    ):
         return _render_vertical(rows, ncols, available_width)
 
     def _row(cells: List[str]) -> str:
