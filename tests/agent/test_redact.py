@@ -338,6 +338,43 @@ class TestPythonReprFields:
 
     @pytest.mark.parametrize(
         "key",
+        [
+            "AWS_SECRET_ACCESS_KEY",
+            "SECRET_KEY",
+            "DJANGO_SECRET_KEY",
+            "SSH_PRIVATE_KEY",
+            "ENCRYPTION_KEY",
+            "SIGNING_KEY",
+            "SESSION_KEY",
+            "MASTER_KEY",
+            "secret_key",
+            "encryptionKey",
+            "AuthKey",
+            "API_KEYS",
+        ],
+    )
+    def test_credential_qualified_key_name_is_redacted(self, key):
+        """A qualifier in front of ``key`` names a credential even though the
+        credential word is not terminal — the suffix rule alone missed these."""
+        secret = "opaque-credential-value-1234567890"
+        text = f"{{'{key}': '{secret}'}}"
+
+        result = redact_sensitive_text(text, force=True)
+
+        assert secret not in result
+        assert f"'{key}': '***'" in result
+
+    @pytest.mark.parametrize(
+        "key",
+        ["cache_key", "sort_key", "partition_key", "primary_key", "public_key", "object_key"],
+    )
+    def test_unqualified_key_name_is_unchanged(self, key):
+        """Bare/structural ``*_key`` names are metadata, not credentials."""
+        text = f"{{'{key}': 'ordinary-value-1234567890'}}"
+        assert redact_sensitive_text(text, force=True) == text
+
+    @pytest.mark.parametrize(
+        "key",
         ["tokenizer", "secretary", "password_policy", "token_count", "keyring"],
     )
     def test_embedded_or_metadata_keyword_key_is_unchanged(self, key):
@@ -1183,6 +1220,17 @@ class TestTerminalOutputRedaction:
 
         assert secret not in red
         assert "'API_KEY': '***'" in red
+
+    def test_exception_line_masks_credential_qualified_key_field(self):
+        from agent.redact import redact_terminal_output
+
+        secret = "wJalrXUtnFEMI/K7MDENGbPxRfiCYEXAMPLEKEY"
+        out = f"KeyError: {{'AWS_SECRET_ACCESS_KEY': '{secret}'}}"
+
+        red = redact_terminal_output(out, "python app.py", force=True)
+
+        assert secret not in red
+        assert "'AWS_SECRET_ACCESS_KEY': '***'" in red
 
     def test_source_dump_preserves_python_repr_fixture(self):
         from agent.redact import redact_terminal_output

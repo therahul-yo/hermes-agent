@@ -416,6 +416,16 @@ _PYTHON_REPR_CREDENTIAL_SUFFIXES = (
     "credential",
     "credentials",
 )
+# Credential-qualified ``*key`` names. Bare ``key`` stays OUT of the suffix tuple
+# above on purpose (cache/sort/partition/S3-object keys are ordinary metadata), but
+# a qualifier word in front of it names a credential — and the suffix rule missed
+# every one of them, because there the credential word is not terminal:
+# ``SECRET_KEY``, ``AWS_SECRET_ACCESS_KEY``, ``SSH_PRIVATE_KEY``, ``ENCRYPTION_KEY``.
+# ``public_key`` and ``object_key`` stay unqualified, so they still pass through.
+_PYTHON_REPR_CREDENTIAL_KEY_RE = re.compile(
+    r"(?:secret|private|access|encryption|signing|session|master|auth|api)[ _.\-]?keys?$",
+    re.IGNORECASE,
+)
 _PYTHON_REPR_FIELD_RE = re.compile(
     r"'(?P<key>[A-Za-z_][A-Za-z0-9_]*)'(?P<sep>\s*:\s*)"
     r"(?:"
@@ -594,7 +604,9 @@ def _is_python_repr_secret_key(key: str) -> bool:
     # ``TOKEN_COUNT`` / ``PASSWORD_POLICY`` / ``SECRET_NAME`` untouched.
     # Class widened per OpenHands/software-agent-sdk#4508 (their dict-entry
     # redaction was uppercase-only and leaked mixed-case keys).
-    return folded.endswith(_PYTHON_REPR_CREDENTIAL_SUFFIXES)
+    if folded.endswith(_PYTHON_REPR_CREDENTIAL_SUFFIXES):
+        return True
+    return _PYTHON_REPR_CREDENTIAL_KEY_RE.search(folded) is not None
 
 
 def _redact_python_repr_fields(text: str) -> str:
